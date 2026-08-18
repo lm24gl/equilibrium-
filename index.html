@@ -1,0 +1,998 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>Equilibrium — 去噪生理學與訓練系統</title>
+<meta name="theme-color" content="#09090b" />
+
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+<script src="https://unpkg.com/lucide@latest/dist/umd/lucide.js"></script>
+
+<style>
+  html, body { background:#09090b; color:#f4f4f5; overscroll-behavior-y: none; }
+  * { -webkit-tap-highlight-color: transparent; box-sizing: border-box; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif; }
+  ::-webkit-scrollbar { width: 6px; height:6px; }
+  ::-webkit-scrollbar-thumb { background:#27272a; border-radius:9999px; }
+  input[type="date"]::-webkit-calendar-picker-indicator { filter: invert(0.7); cursor:pointer; }
+  input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin:0; }
+  .mono { font-variant-numeric: tabular-nums; }
+  .fade-in { animation: fadeIn .22s ease; }
+  @keyframes fadeIn { from { opacity:0; transform: translateY(4px);} to { opacity:1; transform: translateY(0);} }
+  .pulse-dot { animation: pulseDot 1.6s ease-in-out infinite; }
+  @keyframes pulseDot { 0%,100% { opacity:1;} 50% { opacity:.35;} }
+  .no-scrollbar::-webkit-scrollbar { display:none; }
+  .no-scrollbar { -ms-overflow-style:none; scrollbar-width:none; }
+</style>
+</head>
+<body class="bg-[#09090b] text-[#f4f4f5] min-h-screen">
+<div id="root"></div>
+
+<script type="text/babel" data-type="module">
+const { useState, useEffect, useMemo, useRef, useCallback } = React;
+
+/* ============================================================
+   常數
+   ============================================================ */
+
+const TAGS = {
+  DOMS_INFLAMMATION:   { label: "肌肉發炎 DOMS",  short: "DOMS發炎",  icon: "flame",       color: "#f59e0b", note: "大重量訓練後之肌纖維微創傷與發炎積水" },
+  HIGH_SODIUM_MEAL:    { label: "高鈉飲食",       short: "高鈉",      icon: "utensils",    color: "#fb7185", note: "高鈉外食／火鍋／燒烤造成之滲透壓性水分滯留" },
+  REFEED:              { label: "補碳日 Refeed",  short: "Refeed",    icon: "trending-up", color: "#10b981", note: "週期性補碳致肌肉肝醣與水分同步上升" },
+  LACK_OF_SLEEP:       { label: "睡眠不足",       short: "睡眠不足",  icon: "moon",        color: "#a78bfa", note: "睡眠 < 6 小時，皮質醇上升致水分滯留" },
+  HIGH_STRESS_CORTISOL:{ label: "高壓/皮質醇",    short: "高壓",      icon: "zap",         color: "#fb923c", note: "急性壓力反應，皮質醇升高影響水鈉平衡" },
+  DIGESTIVE_TRANSIT:   { label: "腸道排空延遲",   short: "腸道延遲",  icon: "clock",       color: "#94a3b8", note: "腸道內容物滯留，非組織量之變動" },
+};
+
+const FOOD_DB = [
+  { name: "雞胸肉(去皮)", kcal: 165, p: 31,  c: 0,   f: 3.6 },
+  { name: "白飯(熟)",     kcal: 130, p: 2.7, c: 28,  f: 0.3 },
+  { name: "雞蛋(全蛋)",   kcal: 155, p: 13,  c: 1.1, f: 11  },
+  { name: "鮭魚",         kcal: 208, p: 20,  c: 0,   f: 13  },
+  { name: "燕麥(乾)",     kcal: 389, p: 16.9,c: 66,  f: 6.9 },
+  { name: "牛肉(瘦後腿)", kcal: 250, p: 26,  c: 0,   f: 15  },
+  { name: "地瓜(熟)",     kcal: 86,  p: 1.6, c: 20,  f: 0.1 },
+  { name: "花椰菜",       kcal: 34,  p: 2.8, c: 7,   f: 0.4 },
+  { name: "香蕉",         kcal: 89,  p: 1.1, c: 23,  f: 0.3 },
+  { name: "豆腐(嫩)",     kcal: 76,  p: 8,   c: 1.9, f: 4.8 },
+  { name: "希臘優格(無糖)",kcal:59,  p: 10,  c: 3.6, f: 0.4 },
+  { name: "杏仁",         kcal: 579, p: 21,  c: 22,  f: 50  },
+  { name: "全麥吐司",     kcal: 265, p: 9,   c: 49,  f: 3.2 },
+  { name: "鮪魚(水煮罐頭)",kcal:116, p: 26,  c: 0,   f: 0.8 },
+];
+
+const EXERCISE_DB = [
+  { name: "槓鈴臥推",       group: "胸" },
+  { name: "上斜啞鈴臥推",   group: "胸" },
+  { name: "深蹲",           group: "腿" },
+  { name: "腿推機",         group: "腿" },
+  { name: "保加利亞分腿蹲", group: "腿" },
+  { name: "硬舉",           group: "後鏈/背" },
+  { name: "引體向上",       group: "背" },
+  { name: "槓鈴划船",       group: "背" },
+  { name: "肩推",           group: "肩" },
+  { name: "側平舉",         group: "肩" },
+  { name: "二頭彎舉",       group: "手臂" },
+  { name: "三頭下壓",       group: "手臂" },
+];
+
+const TIMEFRAMES = [
+  { key: "7D", label: "1週", days: 7 },
+  { key: "30D", label: "1個月", days: 30 },
+  { key: "90D", label: "3個月", days: 90 },
+  { key: "180D", label: "半年", days: 180 },
+  { key: "365D", label: "1年", days: 365 },
+  { key: "ALL", label: "全歷史", days: null },
+];
+
+const MOCK_TOTAL_DAYS = 190;
+const MOCK_TRACK_DAYS = 155; // 飲食/訓練追蹤起始於這麼多天前
+
+const STORAGE = {
+  weight: "equilibrium_weight_v2",
+  food: "equilibrium_food_v2",
+  workout: "equilibrium_workout_v2",
+  gemini: "equilibrium_gemini_key_v2",
+  maintenance: "equilibrium_maintenance_v2",
+};
+
+/* ============================================================
+   工具函式
+   ============================================================ */
+function mulberry32(seed) {
+  return function () {
+    seed |= 0; seed = (seed + 0x6D2B79F5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function fmtDate(d) {
+  const y = d.getFullYear(), m = String(d.getMonth() + 1).padStart(2, "0"), day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+function shortDate(iso) {
+  const [, m, d] = iso.split("-");
+  return `${parseInt(m)}/${parseInt(d)}`;
+}
+function todayISO() { return fmtDate(new Date()); }
+function addDays(iso, n) {
+  const d = new Date(iso + "T00:00:00");
+  d.setDate(d.getDate() + n);
+  return fmtDate(d);
+}
+function daysBetween(a, b) {
+  return Math.round((new Date(b + "T00:00:00") - new Date(a + "T00:00:00")) / 86400000);
+}
+function round1(n) { return Math.round(n * 10) / 10; }
+function round2(n) { return Math.round(n * 100) / 100; }
+
+/* ============================================================
+   模擬資料產生
+   ============================================================ */
+function generateMockData() {
+  const rand = mulberry32(20260818);
+  const today = new Date();
+  const dates = [];
+  for (let i = 0; i < MOCK_TOTAL_DAYS; i++) {
+    const d = new Date(today);
+    d.setDate(d.getDate() - (MOCK_TOTAL_DAYS - 1 - i));
+    dates.push(fmtDate(d));
+  }
+
+  /* ---- 體重（三階段：緩降 → 平台期補碳 → 二次緩降） ---- */
+  const startWeight = 82.6;
+  const tagKeys = Object.keys(TAGS);
+  const taggedIdx = new Set();
+  while (taggedIdx.size < 42) taggedIdx.add(Math.floor(rand() * MOCK_TOTAL_DAYS));
+
+  const weightEntries = [];
+  let prevNoise = 0;
+  for (let i = 0; i < MOCK_TOTAL_DAYS; i++) {
+    const progress = i / (MOCK_TOTAL_DAYS - 1);
+    let trend;
+    if (progress < 0.45) {
+      trend = startWeight - 3.4 * (progress / 0.45);
+    } else if (progress < 0.65) {
+      trend = startWeight - 3.4; // 平台期
+    } else {
+      trend = startWeight - 3.4 - 2.1 * ((progress - 0.65) / 0.35);
+    }
+    const wiggle = (rand() - 0.5) * 0.35;
+    prevNoise = prevNoise * 0.4 + wiggle;
+
+    let tag = null, tagBump = 0;
+    if (taggedIdx.has(i)) {
+      tag = tagKeys[Math.floor(rand() * tagKeys.length)];
+      const bumpMap = { DOMS_INFLAMMATION: 1.1, HIGH_SODIUM_MEAL: 0.9, REFEED: 0.7, LACK_OF_SLEEP: 0.4, HIGH_STRESS_CORTISOL: 0.5, DIGESTIVE_TRANSIT: 0.6 };
+      tagBump = bumpMap[tag] * (0.7 + rand() * 0.6);
+    }
+    const weight = round1(trend + prevNoise + tagBump);
+    weightEntries.push({ date: dates[i], weight, tag });
+  }
+
+  /* ---- 飲食（近 MOCK_TRACK_DAYS 天，每天 3-5 餐） ---- */
+  const foodEntries = [];
+  let fid = 1;
+  const trackStart = MOCK_TOTAL_DAYS - MOCK_TRACK_DAYS;
+  for (let i = trackStart; i < MOCK_TOTAL_DAYS; i++) {
+    const progress = i / (MOCK_TOTAL_DAYS - 1);
+    const phaseMultiplier = progress < 0.65 ? 0.88 : 1.0; // 減脂期份量略小
+    const mealCount = 3 + Math.floor(rand() * 3);
+    for (let m = 0; m < mealCount; m++) {
+      const food = FOOD_DB[Math.floor(rand() * FOOD_DB.length)];
+      const grams = round1((90 + rand() * 160) * phaseMultiplier);
+      const ratio = grams / 100;
+      foodEntries.push({
+        id: fid++, date: dates[i], name: food.name, grams,
+        kcal: round1(food.kcal * ratio), protein: round1(food.p * ratio),
+        carbs: round1(food.c * ratio), fat: round1(food.f * ratio),
+      });
+    }
+  }
+
+  /* ---- 訓練（近 MOCK_TRACK_DAYS 天，約每 2.3 天一次） ---- */
+  const workoutEntries = [];
+  let wid = 1;
+  for (let i = trackStart; i < MOCK_TOTAL_DAYS; i += 1) {
+    const cursor = (i - trackStart);
+    if (cursor % 7 === 0 || cursor % 7 === 2 || cursor % 7 === 4) {
+      const progress = i / (MOCK_TOTAL_DAYS - 1);
+      const overload = 1 + progress * 0.18; // 漸進超負荷
+      const exCount = 3 + Math.floor(rand() * 3);
+      const picked = new Set();
+      while (picked.size < exCount) picked.add(Math.floor(rand() * EXERCISE_DB.length));
+      picked.forEach((idx) => {
+        const ex = EXERCISE_DB[idx];
+        const baseWeight = { "胸": 45, "腿": 70, "後鏈/背": 80, "背": 55, "肩": 25, "手臂": 15 }[ex.group] || 30;
+        const weight = Math.round(baseWeight * overload * (0.9 + rand() * 0.2));
+        const reps = 6 + Math.floor(rand() * 7);
+        const sets = 3 + Math.floor(rand() * 2);
+        workoutEntries.push({
+          id: wid++, date: dates[i], exercise: ex.name, group: ex.group,
+          weight, reps, sets, volume: weight * reps * sets,
+        });
+      });
+    }
+  }
+
+  return { weightEntries, foodEntries, workoutEntries };
+}
+
+/* ============================================================
+   衍生計算
+   ============================================================ */
+function withRollingMulti(entries) {
+  const sorted = [...entries].sort((a, b) => (a.date < b.date ? -1 : 1));
+  const windows = [7, 14, 30, 90];
+  return sorted.map((e, idx) => {
+    const out = { ...e };
+    windows.forEach((w) => {
+      const slice = sorted.slice(Math.max(0, idx - (w - 1)), idx + 1);
+      out["avg" + w] = round2(slice.reduce((s, x) => s + x.weight, 0) / slice.length);
+    });
+    return out;
+  });
+}
+
+function aggregateByDay(entries, fields) {
+  const map = {};
+  entries.forEach((e) => {
+    if (!map[e.date]) {
+      map[e.date] = { count: 0 };
+      fields.forEach((f) => (map[e.date][f] = 0));
+    }
+    map[e.date].count += 1;
+    fields.forEach((f) => (map[e.date][f] += e[f] || 0));
+  });
+  return map;
+}
+
+function filterByTimeframe(dateList, timeframeKey) {
+  if (timeframeKey === "ALL" || dateList.length === 0) return dateList;
+  const tf = TIMEFRAMES.find((t) => t.key === timeframeKey);
+  const end = dateList[dateList.length - 1];
+  const start = addDays(end, -(tf.days - 1));
+  return dateList.filter((d) => d >= start);
+}
+
+/* ============================================================
+   規則式離線診斷
+   ============================================================ */
+function classifyCauses({ delta, tag, volumeToday, avgTrainingVolume, kcalToday, maintenance }) {
+  const causes = [];
+  const volumeExceeded = avgTrainingVolume > 0 && volumeToday > avgTrainingVolume * 1.3;
+
+  if (tag === "HIGH_SODIUM_MEAL" || tag === "REFEED") causes.push({ label: TAGS[tag].label, kind: "water" });
+  if (tag === "DOMS_INFLAMMATION" || volumeExceeded) causes.push({ label: "訓練後肌肉發炎水腫", kind: "inflammation" });
+  if (tag === "LACK_OF_SLEEP" || tag === "HIGH_STRESS_CORTISOL") causes.push({ label: TAGS[tag].label, kind: "cortisol" });
+  if (tag === "DIGESTIVE_TRANSIT") causes.push({ label: TAGS[tag].label, kind: "digestive" });
+
+  const kcalDiff = kcalToday && maintenance ? kcalToday - maintenance : null;
+  if (kcalDiff !== null && Math.abs(kcalDiff) > 400) {
+    causes.push({ label: kcalDiff > 0 ? "當日熱量顯著盈餘" : "當日熱量顯著赤字", kind: "calorie" });
+  }
+  if (causes.length === 0) {
+    causes.push({ label: Math.abs(delta) < 0.4 ? "無顯著噪點，反映真實組織變動" : "未歸因異常波動", kind: Math.abs(delta) < 0.4 ? "real" : "unknown" });
+  }
+  return { causes, volumeExceeded, kcalDiff };
+}
+
+function ruleBasedDiagnosis(ctx) {
+  const { latest, ref30, delta, tag, volumeToday, avgTrainingVolume, kcalToday, proteinToday, maintenance } = ctx;
+  const netChange = round2(latest.avg7 - ref30.avg7);
+  const netDir = netChange < -0.15 ? "下降" : netChange > 0.15 ? "上升" : "持平";
+
+  const fact = `過去 30 天 7 日均線由 ${ref30.avg7.toFixed(1)} kg 移動至 ${latest.avg7.toFixed(1)} kg，淨變動 ${netChange > 0 ? "+" : ""}${netChange.toFixed(2)} kg，判定為【${netDir}】。當日裸測與均線偏差 Delta = ${delta > 0 ? "+" : ""}${delta.toFixed(2)} kg。`;
+
+  const { causes, volumeExceeded, kcalDiff } = classifyCauses({ delta, tag, volumeToday, avgTrainingVolume, kcalToday, maintenance });
+  let waterLines = [];
+  waterLines.push(`歸因判定：${causes.map((c) => c.label).join("、")}。`);
+  if (volumeExceeded) {
+    waterLines.push(`當日訓練總容量 ${volumeToday.toLocaleString()} kg，超出近期訓練日均值 30% 以上，符合肌肉發炎水腫之生理特徵。`);
+  }
+  if (kcalDiff !== null) {
+    waterLines.push(`當日攝取 ${kcalToday.toFixed(0)} kcal，相對設定維持熱量 ${maintenance} kcal 為 ${kcalDiff > 0 ? "盈餘" : "赤字"} ${Math.abs(kcalDiff).toFixed(0)} kcal，蛋白質攝取 ${proteinToday.toFixed(0)} g。`);
+  }
+
+  let actionLines = [];
+  actionLines.push("禁止依單日裸測體重調整計畫，決策基準一律為 7 日滾動均線。");
+  if (netDir === "下降") {
+    actionLines.push("目前熱量策略有效，維持現有攝取與訓練負荷，不因今日水分噪點加碼赤字。");
+  } else if (netDir === "上升") {
+    actionLines.push(kcalDiff !== null && kcalDiff > 200
+      ? "均線上升且熱量呈盈餘，若非計畫性增量期，下修攝取 100–150 kcal 並觀察 7 天。"
+      : "均線上升，若熱量已符合設定，優先排除訓練恢復不足或鹽分攝取後再行判斷。");
+  } else {
+    actionLines.push("均線持平，處於能量平衡，如需改變組成，應調整攝取量或訓練刺激而非被動等待。");
+  }
+  actionLines.push("下一動作：持續記錄體重、飲食與訓練，7 天後以均線與熱量平均值再次校準。");
+
+  return { fact, water: waterLines.join(" "), action: actionLines.join(" ") };
+}
+
+/* ============================================================
+   Gemini API
+   ============================================================ */
+async function callGeminiDiagnosis(apiKey, ctx) {
+  const { latest, ref30, delta, tag, volumeToday, avgTrainingVolume, kcalToday, proteinToday, maintenance } = ctx;
+  const tagDesc = tag ? `${TAGS[tag].label}（${TAGS[tag].note}）` : "無標記事件";
+
+  const prompt = `你是一個冷酷、理性、只依據生理學與熱量學事實說話的體態數據分析引擎，名稱為 Equilibrium。禁止使用「加油」「不要氣餒」等情緒安慰詞彙，只陳述客觀事實與明確行為指令。
+
+數據摘要：
+- 最新 7 日滾動均重：${latest.avg7.toFixed(2)} kg
+- 30 天前 7 日滾動均重：${ref30.avg7.toFixed(2)} kg
+- 當日裸測體重：${latest.weight.toFixed(1)} kg，與 7 日均線 Delta：${delta.toFixed(2)} kg
+- 當日體重標記：${tagDesc}
+- 當日訓練總容量：${volumeToday} kg（近期訓練日均值：${Math.round(avgTrainingVolume)} kg）
+- 當日攝取熱量：${kcalToday ? kcalToday.toFixed(0) : "無紀錄"} kcal，蛋白質：${proteinToday ? proteinToday.toFixed(0) : "無紀錄"} g
+- 設定維持熱量 (TDEE)：${maintenance} kcal
+
+請用繁體中文，嚴格輸出以下三段結構化診斷，每段 2-3 句，禁止開場白、結語或 Markdown 符號，直接輸出三段內容並用「｜｜」分隔：
+第一段（走向事實）：僅陳述 30 天趨勢與 7 日均線的客觀事實。
+第二段（水分/發炎/熱量解耦）：明確指出今日波動最可能來自「熱量盈餘/赤字」「高鈉/補碳水分」「訓練後肌肉發炎水腫」或「真實組織變動」中的哪一項或哪幾項，並簡述理由。
+第三段（行動校準指令）：冷酷直接的可執行指令，嚴禁使用者因單日數字做出衝動調整。`;
+
+  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.4, maxOutputTokens: 550 } }),
+  });
+  if (!res.ok) {
+    const t = await res.text().catch(() => "");
+    throw new Error(`Gemini API 錯誤 (${res.status})：${t.slice(0, 180)}`);
+  }
+  const json = await res.json();
+  const text = json?.candidates?.[0]?.content?.parts?.[0]?.text;
+  if (!text) throw new Error("Gemini API 回應格式異常。");
+  const parts = text.split("｜｜").map((s) => s.trim()).filter(Boolean);
+  if (parts.length < 3) return { fact: text.trim(), water: "", action: "" };
+  return { fact: parts[0], water: parts[1], action: parts[2] };
+}
+
+/* ============================================================
+   共用元件
+   ============================================================ */
+function Icon({ name, size = 16, className = "", style = {} }) {
+  return <i data-lucide={name} style={{ width: size, height: size, ...style }} className={className}></i>;
+}
+
+function Card({ children, className = "" }) {
+  return <div className={"bg-zinc-900/60 border border-zinc-800 rounded-2xl p-4 " + className}>{children}</div>;
+}
+
+function CardHeader({ icon, title, sub, color = "#10b981" }) {
+  return (
+    <div className="mb-3">
+      <div className="flex items-center gap-2">
+        <Icon name={icon} size={15} style={{ color }} />
+        <h2 className="text-sm font-semibold tracking-wide text-zinc-200">{title}</h2>
+      </div>
+      {sub && <p className="text-[10.5px] text-zinc-600 mt-1">{sub}</p>}
+    </div>
+  );
+}
+
+function DateField({ value, onChange }) {
+  return (
+    <input
+      type="date"
+      value={value}
+      max={todayISO()}
+      onChange={(e) => onChange(e.target.value)}
+      className="bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2.5 text-sm text-zinc-200 focus:outline-none focus:border-emerald-600/60"
+    />
+  );
+}
+
+/* ============================================================
+   Tab 1：首頁 / 去噪圖表
+   ============================================================ */
+function DenoisedChart({ data, secondaryKey, secondaryLabel, showRaw }) {
+  const canvasRef = useRef(null);
+  const chartRef = useRef(null);
+
+  useEffect(() => {
+    if (!canvasRef.current) return;
+    const ctx = canvasRef.current.getContext("2d");
+    const labels = data.map((d) => shortDate(d.date));
+    if (chartRef.current) chartRef.current.destroy();
+
+    const datasets = [];
+    if (showRaw) {
+      datasets.push({
+        label: "裸測體重（水分噪點）", data: data.map((d) => d.weight),
+        borderWidth: 0, showLine: false, pointRadius: 2.5, pointHoverRadius: 5,
+        pointBackgroundColor: "rgba(161,161,170,0.5)", pointBorderWidth: 0, order: 3,
+      });
+    }
+    datasets.push({
+      label: secondaryLabel, data: data.map((d) => d[secondaryKey]),
+      borderColor: "#38bdf8", borderDash: [6, 4], borderWidth: 2, pointRadius: 0, tension: 0.25, fill: false, order: 2,
+    });
+    datasets.push({
+      label: "7 天滾動均線（事實）", data: data.map((d) => d.avg7),
+      borderColor: "#10b981", borderWidth: 2.75, pointRadius: 0, tension: 0.25, fill: false, order: 1,
+    });
+
+    chartRef.current = new Chart(ctx, {
+      type: "line",
+      data: { labels, datasets },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        interaction: { mode: "index", intersect: false },
+        plugins: {
+          legend: { position: "bottom", labels: { color: "#a1a1aa", usePointStyle: true, pointStyle: "line", font: { size: 10 }, boxWidth: 16, padding: 10 } },
+          tooltip: {
+            backgroundColor: "#18181b", borderColor: "#27272a", borderWidth: 1, titleColor: "#f4f4f5", bodyColor: "#d4d4d8",
+            padding: 10, titleFont: { size: 11 }, bodyFont: { size: 11 },
+            callbacks: { label: (c) => `${c.dataset.label}: ${c.parsed.y?.toFixed(2)} kg` },
+          },
+        },
+        scales: {
+          x: { grid: { color: "rgba(39,39,42,0.6)", drawTicks: false }, ticks: { color: "#71717a", font: { size: 9 }, maxRotation: 0, autoSkip: true, maxTicksLimit: 7 }, border: { color: "#27272a" } },
+          y: { grid: { color: "rgba(39,39,42,0.6)" }, ticks: { color: "#71717a", font: { size: 9 }, callback: (v) => v.toFixed(1) }, border: { color: "#27272a" } },
+        },
+      },
+    });
+    return () => { if (chartRef.current) chartRef.current.destroy(); };
+  }, [data, secondaryKey, showRaw]);
+
+  return <div className="relative h-[250px] w-full"><canvas ref={canvasRef}></canvas></div>;
+}
+
+function StatPill({ label, value, unit, color }) {
+  return (
+    <div className="bg-zinc-950/70 rounded-xl px-2.5 py-2.5 border border-zinc-800/70">
+      <div className="text-[10px] text-zinc-500 mb-1">{label}</div>
+      <div className="text-base font-semibold mono" style={{ color }}>{value}</div>
+      <div className="text-[10px] text-zinc-600">{unit}</div>
+    </div>
+  );
+}
+
+function HomeTab({ weightSeries, foodByDay, workoutByDay }) {
+  const [timeframe, setTimeframe] = useState("30D");
+
+  const allDates = weightSeries.map((d) => d.date);
+  const rangeDates = filterByTimeframe(allDates, timeframe);
+  const rangeSet = new Set(rangeDates);
+  const chartData = weightSeries.filter((d) => rangeSet.has(d.date));
+
+  const tf = TIMEFRAMES.find((t) => t.key === timeframe);
+  const showRaw = tf.days === null ? false : tf.days <= 90;
+  let secondaryKey = "avg14", secondaryLabel = "14 天長期軌道";
+  if (timeframe === "90D") { secondaryKey = "avg30"; secondaryLabel = "30 天長期軌道"; }
+  else if (timeframe === "180D" || timeframe === "365D" || timeframe === "ALL") { secondaryKey = "avg90"; secondaryLabel = "90 天巨觀軌道"; }
+
+  const stats = useMemo(() => {
+    if (chartData.length === 0) return null;
+    const first = chartData[0], last = chartData[chartData.length - 1];
+    const netChange = round2(last.avg7 - first.avg7);
+
+    let kcalSum = 0, kcalCnt = 0, proteinSum = 0;
+    let volSum = 0, trainDays = 0;
+    const half = Math.floor(rangeDates.length / 2);
+    let firstHalfVol = 0, secondHalfVol = 0, firstHalfDays = 0, secondHalfDays = 0;
+    rangeDates.forEach((d, idx) => {
+      const f = foodByDay[d];
+      if (f) { kcalSum += f.kcal; kcalCnt += 1; proteinSum += f.protein; }
+      const w = workoutByDay[d];
+      if (w) {
+        volSum += w.volume; trainDays += 1;
+        if (idx < half) { firstHalfVol += w.volume; firstHalfDays += 1; }
+        else { secondHalfVol += w.volume; secondHalfDays += 1; }
+      }
+    });
+    const avgKcal = kcalCnt ? kcalSum / kcalCnt : null;
+    const avgProtein = kcalCnt ? proteinSum / kcalCnt : null;
+    const avgVolFirst = firstHalfDays ? firstHalfVol / firstHalfDays : 0;
+    const avgVolSecond = secondHalfDays ? secondHalfVol / secondHalfDays : 0;
+    let volTrend = "資料不足";
+    if (firstHalfDays && secondHalfDays) {
+      const diffPct = ((avgVolSecond - avgVolFirst) / avgVolFirst) * 100;
+      volTrend = diffPct > 8 ? "上升" : diffPct < -8 ? "下降" : "持平";
+    }
+    return { netChange, avgKcal, avgProtein, volSum, trainDays, volTrend };
+  }, [chartData, rangeDates, foodByDay, workoutByDay]);
+
+  return (
+    <div className="space-y-4">
+      <Card>
+        <CardHeader icon="line-chart" title="雙軌去噪軌跡" sub="灰點為裸測噪點 · 綠線為 7 天事實均線 · 藍虛線依時間維度動態調整" />
+        <div className="flex gap-1.5 overflow-x-auto no-scrollbar mb-3 -mx-1 px-1">
+          {TIMEFRAMES.map((t) => (
+            <button
+              key={t.key}
+              onClick={() => setTimeframe(t.key)}
+              className={"shrink-0 px-3 py-1.5 rounded-lg text-[11.5px] font-medium border transition-colors " +
+                (timeframe === t.key ? "bg-emerald-600 border-emerald-600 text-white" : "border-zinc-800 text-zinc-400 bg-zinc-950/60")}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+        {chartData.length > 0 ? (
+          <DenoisedChart data={chartData} secondaryKey={secondaryKey} secondaryLabel={secondaryLabel} showRaw={showRaw} />
+        ) : (
+          <div className="h-[250px] flex items-center justify-center text-zinc-600 text-sm">此區間尚無資料</div>
+        )}
+      </Card>
+
+      {stats && (
+        <Card>
+          <CardHeader icon="bar-chart-3" title={`區間統計 · ${tf.label}`} color="#38bdf8" />
+          <div className="grid grid-cols-2 gap-2 mb-2">
+            <StatPill label="淨體重變動" value={(stats.netChange > 0 ? "+" : "") + stats.netChange.toFixed(2)} unit="kg（均線基準）" color={stats.netChange <= 0 ? "#38bdf8" : "#f59e0b"} />
+            <StatPill label="訓練容量趨勢" value={stats.volTrend} unit={`共 ${stats.trainDays} 訓練日`} color="#10b981" />
+            <StatPill label="追蹤日均熱量" value={stats.avgKcal ? Math.round(stats.avgKcal) : "—"} unit="kcal / 天" color="#f4f4f5" />
+            <StatPill label="追蹤日均蛋白質" value={stats.avgProtein ? Math.round(stats.avgProtein) : "—"} unit="g / 天" color="#f4f4f5" />
+          </div>
+        </Card>
+      )}
+    </div>
+  );
+}
+
+/* ============================================================
+   Tab 2：飲食紀錄
+   ============================================================ */
+function FoodTab({ foodEntries, onAdd, onDelete }) {
+  const [date, setDate] = useState(todayISO());
+  const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState(null);
+  const [grams, setGrams] = useState("100");
+  const [customMode, setCustomMode] = useState(false);
+  const [custom, setCustom] = useState({ name: "", kcal: "", p: "", c: "", f: "" });
+
+  const matches = query.trim()
+    ? FOOD_DB.filter((f) => f.name.toLowerCase().includes(query.trim().toLowerCase())).slice(0, 6)
+    : FOOD_DB.slice(0, 6);
+
+  const preview = useMemo(() => {
+    const g = parseFloat(grams) || 0;
+    const ratio = g / 100;
+    if (customMode) {
+      return {
+        kcal: (parseFloat(custom.kcal) || 0) * ratio,
+        protein: (parseFloat(custom.p) || 0) * ratio,
+        carbs: (parseFloat(custom.c) || 0) * ratio,
+        fat: (parseFloat(custom.f) || 0) * ratio,
+      };
+    }
+    if (!selected) return null;
+    return { kcal: selected.kcal * ratio, protein: selected.p * ratio, carbs: selected.c * ratio, fat: selected.f * ratio };
+  }, [selected, grams, customMode, custom]);
+
+  const handleAdd = () => {
+    const g = parseFloat(grams);
+    if (!g || g <= 0) return;
+    const name = customMode ? (custom.name.trim() || "自訂食物") : selected?.name;
+    if (!name || !preview) return;
+    onAdd({ date, name, grams: g, kcal: round1(preview.kcal), protein: round1(preview.protein), carbs: round1(preview.carbs), fat: round1(preview.fat) });
+    setGrams("100"); setSelected(null); setQuery(""); setCustom({ name: "", kcal: "", p: "", c: "", f: "" });
+  };
+
+  const dayEntries = foodEntries.filter((e) => e.date === date);
+  const totals = dayEntries.reduce((s, e) => ({ kcal: s.kcal + e.kcal, protein: s.protein + e.protein, carbs: s.carbs + e.carbs, fat: s.fat + e.fat }), { kcal: 0, protein: 0, carbs: 0, fat: 0 });
+  const macroKcal = { p: totals.protein * 4, c: totals.carbs * 4, f: totals.fat * 9 };
+  const macroTotal = macroKcal.p + macroKcal.c + macroKcal.f || 1;
+
+  return (
+    <div className="space-y-4">
+      <Card>
+        <CardHeader icon="utensils" title="新增飲食紀錄" sub="搜尋內建食物庫或新增自訂食物，依克數自動換算營養素" />
+        <div className="mb-3"><DateField value={date} onChange={setDate} /></div>
+
+        <div className="flex gap-2 mb-2">
+          <button onClick={() => setCustomMode(false)} className={"flex-1 py-2 rounded-xl text-[12.5px] font-medium border " + (!customMode ? "bg-zinc-100 text-zinc-950 border-zinc-100" : "border-zinc-800 text-zinc-400")}>資料庫搜尋</button>
+          <button onClick={() => setCustomMode(true)} className={"flex-1 py-2 rounded-xl text-[12.5px] font-medium border " + (customMode ? "bg-zinc-100 text-zinc-950 border-zinc-100" : "border-zinc-800 text-zinc-400")}>自訂食物</button>
+        </div>
+
+        {!customMode ? (
+          <>
+            <input
+              type="text" placeholder="搜尋食物，例如：雞胸" value={query}
+              onChange={(e) => { setQuery(e.target.value); setSelected(null); }}
+              className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2.5 text-sm text-zinc-200 mb-2 focus:outline-none focus:border-emerald-600/60"
+            />
+            <div className="flex flex-wrap gap-1.5 mb-3">
+              {matches.map((f) => (
+                <button key={f.name} onClick={() => setSelected(f)}
+                  className={"px-2.5 py-1.5 rounded-lg text-[11.5px] border transition-colors " + (selected?.name === f.name ? "bg-emerald-600 border-emerald-600 text-white" : "border-zinc-800 text-zinc-400 bg-zinc-950/60")}>
+                  {f.name}
+                </button>
+              ))}
+            </div>
+          </>
+        ) : (
+          <div className="grid grid-cols-2 gap-2 mb-3">
+            <input placeholder="食物名稱" value={custom.name} onChange={(e) => setCustom({ ...custom, name: e.target.value })} className="col-span-2 bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-sm text-zinc-200 focus:outline-none focus:border-emerald-600/60" />
+            <input placeholder="熱量 kcal/100g" inputMode="decimal" value={custom.kcal} onChange={(e) => setCustom({ ...custom, kcal: e.target.value })} className="bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-sm text-zinc-200 mono focus:outline-none focus:border-emerald-600/60" />
+            <input placeholder="蛋白質 g/100g" inputMode="decimal" value={custom.p} onChange={(e) => setCustom({ ...custom, p: e.target.value })} className="bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-sm text-zinc-200 mono focus:outline-none focus:border-emerald-600/60" />
+            <input placeholder="碳水 g/100g" inputMode="decimal" value={custom.c} onChange={(e) => setCustom({ ...custom, c: e.target.value })} className="bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-sm text-zinc-200 mono focus:outline-none focus:border-emerald-600/60" />
+            <input placeholder="脂肪 g/100g" inputMode="decimal" value={custom.f} onChange={(e) => setCustom({ ...custom, f: e.target.value })} className="bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-sm text-zinc-200 mono focus:outline-none focus:border-emerald-600/60" />
+          </div>
+        )}
+
+        <div className="flex gap-2 items-center mb-3">
+          <div className="relative flex-1">
+            <input type="number" inputMode="decimal" value={grams} onChange={(e) => setGrams(e.target.value)} className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2.5 text-sm text-zinc-200 mono focus:outline-none focus:border-emerald-600/60" />
+            <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] text-zinc-500">g</span>
+          </div>
+          {preview && (
+            <div className="text-[11px] text-zinc-500 mono whitespace-nowrap">
+              {preview.kcal.toFixed(0)} kcal · P{preview.protein.toFixed(0)} C{preview.carbs.toFixed(0)} F{preview.fat.toFixed(0)}
+            </div>
+          )}
+        </div>
+
+        <button onClick={handleAdd} disabled={!preview} className="w-full rounded-xl py-2.5 text-sm font-semibold bg-zinc-100 text-zinc-950 disabled:bg-zinc-800 disabled:text-zinc-600 transition-colors">
+          加入紀錄
+        </button>
+      </Card>
+
+      <Card>
+        <CardHeader icon="clipboard-list" title={`當日紀錄 · ${shortDate(date)}`} color="#38bdf8" />
+        <div className="flex items-center gap-3 mb-3">
+          <div className="flex-1">
+            <div className="text-2xl font-bold mono text-zinc-100">{totals.kcal.toFixed(0)}<span className="text-xs text-zinc-500 ml-1">kcal</span></div>
+          </div>
+          <div className="flex-1 h-2 rounded-full overflow-hidden bg-zinc-800 flex">
+            <div style={{ width: `${(macroKcal.p / macroTotal) * 100}%`, backgroundColor: "#10b981" }}></div>
+            <div style={{ width: `${(macroKcal.c / macroTotal) * 100}%`, backgroundColor: "#38bdf8" }}></div>
+            <div style={{ width: `${(macroKcal.f / macroTotal) * 100}%`, backgroundColor: "#f59e0b" }}></div>
+          </div>
+        </div>
+        <div className="grid grid-cols-3 gap-2 mb-3 text-[11px]">
+          <div className="text-emerald-400">蛋白質 {totals.protein.toFixed(0)}g</div>
+          <div className="text-sky-400">碳水 {totals.carbs.toFixed(0)}g</div>
+          <div className="text-amber-400">脂肪 {totals.fat.toFixed(0)}g</div>
+        </div>
+        <div className="space-y-1.5">
+          {dayEntries.length === 0 && <p className="text-[12px] text-zinc-600">尚無紀錄</p>}
+          {dayEntries.map((e) => (
+            <div key={e.id} className="flex items-center justify-between text-[12px] py-1.5 border-b border-zinc-800/60 last:border-0">
+              <span className="text-zinc-300 flex-1 truncate">{e.name}</span>
+              <span className="text-zinc-600 mono w-14 text-right">{e.grams}g</span>
+              <span className="text-zinc-400 mono w-16 text-right">{e.kcal.toFixed(0)} kcal</span>
+              <button onClick={() => onDelete(e.id)} className="text-zinc-600 hover:text-rose-500 ml-2"><Icon name="x" size={13} /></button>
+            </div>
+          ))}
+        </div>
+      </Card>
+    </div>
+  );
+}
+
+/* ============================================================
+   Tab 3：訓練紀錄
+   ============================================================ */
+function WorkoutTab({ workoutEntries, workoutByDay, onAdd, onDelete }) {
+  const [date, setDate] = useState(todayISO());
+  const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState(null);
+  const [weight, setWeight] = useState("");
+  const [reps, setReps] = useState("8");
+  const [sets, setSets] = useState("3");
+
+  const matches = query.trim()
+    ? EXERCISE_DB.filter((e) => e.name.includes(query.trim())).slice(0, 6)
+    : EXERCISE_DB.slice(0, 6);
+
+  const avgTrainingVolume = useMemo(() => {
+    const days = Object.values(workoutByDay);
+    if (days.length === 0) return 0;
+    return days.reduce((s, d) => s + d.volume, 0) / days.length;
+  }, [workoutByDay]);
+
+  const handleAdd = () => {
+    const w = parseFloat(weight), r = parseInt(reps), s = parseInt(sets);
+    if (!selected || !w || !r || !s) return;
+    onAdd({ date, exercise: selected.name, group: selected.group, weight: w, reps: r, sets: s, volume: w * r * s });
+    setWeight("");
+  };
+
+  const dayEntries = workoutEntries.filter((e) => e.date === date);
+  const totalVolume = dayEntries.reduce((s, e) => s + e.volume, 0);
+  const groups = [...new Set(dayEntries.map((e) => e.group))];
+  const volumeExceeded = avgTrainingVolume > 0 && totalVolume > avgTrainingVolume * 1.3;
+
+  return (
+    <div className="space-y-4">
+      <Card>
+        <CardHeader icon="dumbbell" title="新增訓練紀錄" sub="選擇動作並輸入重量、次數與組數，自動計算訓練容量" />
+        <div className="mb-3"><DateField value={date} onChange={setDate} /></div>
+
+        <input
+          type="text" placeholder="搜尋動作，例如：臥推" value={query}
+          onChange={(e) => { setQuery(e.target.value); setSelected(null); }}
+          className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2.5 text-sm text-zinc-200 mb-2 focus:outline-none focus:border-emerald-600/60"
+        />
+        <div className="flex flex-wrap gap-1.5 mb-3">
+          {matches.map((ex) => (
+            <button key={ex.name} onClick={() => setSelected(ex)}
+              className={"px-2.5 py-1.5 rounded-lg text-[11.5px] border transition-colors " + (selected?.name === ex.name ? "bg-emerald-600 border-emerald-600 text-white" : "border-zinc-800 text-zinc-400 bg-zinc-950/60")}>
+              {ex.name}
+            </button>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-3 gap-2 mb-3">
+          <div className="relative">
+            <input type="number" inputMode="decimal" placeholder="重量" value={weight} onChange={(e) => setWeight(e.target.value)} className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2.5 text-sm text-zinc-200 mono focus:outline-none focus:border-emerald-600/60" />
+            <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] text-zinc-500">kg</span>
+          </div>
+          <input type="number" inputMode="numeric" placeholder="次數" value={reps} onChange={(e) => setReps(e.target.value)} className="bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2.5 text-sm text-zinc-200 mono focus:outline-none focus:border-emerald-600/60" />
+          <input type="number" inputMode="numeric" placeholder="組數" value={sets} onChange={(e) => setSets(e.target.value)} className="bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2.5 text-sm text-zinc-200 mono focus:outline-none focus:border-emerald-600/60" />
+        </div>
+
+        <button onClick={handleAdd} disabled={!selected || !weight} className="w-full rounded-xl py-2.5 text-sm font-semibold bg-zinc-100 text-zinc-950 disabled:bg-zinc-800 disabled:text-zinc-600 transition-colors">
+          加入紀錄
+        </button>
+      </Card>
+
+      <Card>
+        <CardHeader icon="clipboard-list" title={`當日紀錄 · ${shortDate(date)}`} color="#38bdf8" />
+        <div className="flex items-center justify-between mb-3">
+          <div>
+            <div className="text-2xl font-bold mono text-zinc-100">{totalVolume.toLocaleString()}<span className="text-xs text-zinc-500 ml-1">kg 容量</span></div>
+            <div className="flex flex-wrap gap-1 mt-1.5">
+              {groups.map((g) => <span key={g} className="text-[10px] px-2 py-0.5 rounded-full border border-zinc-700 text-zinc-400">{g}</span>)}
+            </div>
+          </div>
+        </div>
+
+        {volumeExceeded && (
+          <div className="flex items-start gap-2 bg-amber-500/10 border border-amber-700/40 rounded-xl px-3 py-2.5 mb-3 fade-in">
+            <Icon name="flame" size={14} className="text-amber-500 mt-0.5 shrink-0" />
+            <p className="text-[11.5px] text-amber-300 leading-relaxed">當日訓練容量超出近期均值 30% 以上，可能連動引發肌肉發炎（DOMS）水分滯留，未來 1-2 天體重回升屬預期生理現象，非組織量增加。</p>
+          </div>
+        )}
+
+        <div className="space-y-1.5">
+          {dayEntries.length === 0 && <p className="text-[12px] text-zinc-600">尚無紀錄</p>}
+          {dayEntries.map((e) => (
+            <div key={e.id} className="flex items-center justify-between text-[12px] py-1.5 border-b border-zinc-800/60 last:border-0">
+              <span className="text-zinc-300 flex-1 truncate">{e.exercise}</span>
+              <span className="text-zinc-600 mono w-24 text-right">{e.weight}kg×{e.reps}×{e.sets}</span>
+              <span className="text-zinc-400 mono w-16 text-right">{e.volume.toLocaleString()}</span>
+              <button onClick={() => onDelete(e.id)} className="text-zinc-600 hover:text-rose-500 ml-2"><Icon name="x" size={13} /></button>
+            </div>
+          ))}
+        </div>
+      </Card>
+    </div>
+  );
+}
+
+/* ============================================================
+   Tab 4：理性診斷
+   ============================================================ */
+function DiagnosisTab({ weightSeries, foodByDay, workoutByDay }) {
+  const [apiKey, setApiKey] = useState("");
+  const [showKeyInput, setShowKeyInput] = useState(false);
+  const [maintenance, setMaintenance] = useState(2400);
+  const [loading, setLoading] = useState(false);
+  const [result, setResult] = useState(null);
+  const [errorMsg, setErrorMsg] = useState("");
+  const [source, setSource] = useState(null);
+
+  useEffect(() => {
+    const savedKey = localStorage.getItem(STORAGE.gemini);
+    if (savedKey) setApiKey(savedKey);
+    const savedM = localStorage.getItem(STORAGE.maintenance);
+    if (savedM) setMaintenance(parseInt(savedM));
+  }, []);
+
+  const saveKey = (v) => { setApiKey(v); localStorage.setItem(STORAGE.gemini, v); };
+  const saveMaintenance = (v) => { setMaintenance(v); localStorage.setItem(STORAGE.maintenance, String(v)); };
+
+  const ctx = useMemo(() => {
+    if (weightSeries.length < 2) return null;
+    const latest = weightSeries[weightSeries.length - 1];
+    const refIdx = Math.max(0, weightSeries.length - 1 - 30);
+    const ref30 = weightSeries[refIdx];
+    const delta = round2(latest.weight - latest.avg7);
+    const f = foodByDay[latest.date];
+    const w = workoutByDay[latest.date];
+    const days = Object.values(workoutByDay);
+    const avgTrainingVolume = days.length ? days.reduce((s, d) => s + d.volume, 0) / days.length : 0;
+    return {
+      latest, ref30, delta, tag: latest.tag,
+      volumeToday: w ? w.volume : 0, avgTrainingVolume,
+      kcalToday: f ? f.kcal : null, proteinToday: f ? f.protein : null,
+      maintenance,
+    };
+  }, [weightSeries, foodByDay, workoutByDay, maintenance]);
+
+  const handleGenerate = async () => {
+    if (!ctx) return;
+    setLoading(true); setErrorMsg(""); setResult(null);
+    try {
+      if (apiKey && apiKey.trim().length > 10) {
+        const r = await callGeminiDiagnosis(apiKey.trim(), ctx);
+        setResult(r); setSource("gemini");
+      } else {
+        setResult(ruleBasedDiagnosis(ctx)); setSource("rule");
+      }
+    } catch (e) {
+      setErrorMsg(e.message || "生成診斷時發生錯誤。");
+      setResult(ruleBasedDiagnosis(ctx)); setSource("rule");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  if (!ctx) return <Card><p className="text-sm text-zinc-500">資料不足，無法產生診斷。</p></Card>;
+
+  const { latest, ref30, delta, tag, volumeToday, kcalToday, proteinToday } = ctx;
+  const netChange = round2(latest.avg7 - ref30.avg7);
+  const deltaColor = Math.abs(delta) < 0.3 ? "text-zinc-300" : delta > 0 ? "text-amber-400" : "text-sky-400";
+
+  return (
+    <div className="space-y-4">
+      <Card>
+        <div className="flex items-center justify-between mb-3">
+          <CardHeader icon="activity" title="今日整合診斷" color="#10b981" />
+          <button onClick={() => setShowKeyInput((s) => !s)} className="text-zinc-500 hover:text-zinc-300 -mt-3">
+            <Icon name="settings-2" size={16} />
+          </button>
+        </div>
+
+        {showKeyInput && (
+          <div className="mb-3 space-y-2 fade-in">
+            <input type="password" placeholder="貼上 Gemini API Key（僅存於本機）" value={apiKey} onChange={(e) => saveKey(e.target.value)}
+              className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-xs text-zinc-300 focus:outline-none focus:border-emerald-600/60" />
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] text-zinc-500 whitespace-nowrap">維持熱量 TDEE</span>
+              <input type="number" value={maintenance} onChange={(e) => saveMaintenance(parseInt(e.target.value) || 0)}
+                className="flex-1 bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-xs text-zinc-300 mono focus:outline-none focus:border-emerald-600/60" />
+              <span className="text-[11px] text-zinc-600">kcal</span>
+            </div>
+            <p className="text-[10.5px] text-zinc-600">留空 API Key 則自動使用內建 Rule-based 離線診斷邏輯。</p>
+          </div>
+        )}
+
+        <div className="grid grid-cols-3 gap-2 mb-2">
+          <StatPill label="7 天均重" value={latest.avg7.toFixed(1)} unit="kg" color="#10b981" />
+          <StatPill label="30 天淨變動" value={(netChange > 0 ? "+" : "") + netChange.toFixed(2)} unit="kg" color={netChange <= 0 ? "#38bdf8" : "#f59e0b"} />
+          <StatPill label="當日偏差 Δ" value={(delta > 0 ? "+" : "") + delta.toFixed(2)} unit="kg vs 均線" color={Math.abs(delta) < 0.3 ? "#f4f4f5" : delta > 0 ? "#f59e0b" : "#38bdf8"} />
+        </div>
+        <div className="grid grid-cols-3 gap-2 mb-3">
+          <StatPill label="當日訓練容量" value={volumeToday.toLocaleString()} unit="kg" color="#a78bfa" />
+          <StatPill label="當日熱量" value={kcalToday ? kcalToday.toFixed(0) : "—"} unit="kcal" color="#f4f4f5" />
+          <StatPill label="當日蛋白質" value={proteinToday ? proteinToday.toFixed(0) : "—"} unit="g" color="#f4f4f5" />
+        </div>
+
+        {tag && (
+          <div className="flex items-center gap-1.5 mb-3 text-[11px] text-zinc-400">
+            <Icon name={TAGS[tag].icon} size={12} style={{ color: TAGS[tag].color }} />
+            當日標記：<span style={{ color: TAGS[tag].color }}>{TAGS[tag].label}</span>
+          </div>
+        )}
+
+        <button onClick={handleGenerate} disabled={loading}
+          className="w-full rounded-xl py-2.5 text-sm font-semibold bg-emerald-600 hover:bg-emerald-500 disabled:bg-zinc-800 disabled:text-zinc-500 text-white transition-colors flex items-center justify-center gap-2">
+          {loading ? (<><span className="w-1.5 h-1.5 rounded-full bg-white pulse-dot"></span>分析中…</>) : (<><Icon name="scan-line" size={15} />生成客觀診斷</>)}
+        </button>
+
+        {errorMsg && <p className="text-[11px] text-rose-400 mt-2">{errorMsg}（已自動切換為離線診斷）</p>}
+
+        {result && (
+          <div className="mt-4 space-y-3 fade-in">
+            <span className={"text-[10px] px-2 py-0.5 rounded-full border inline-block " + (source === "gemini" ? "border-emerald-700 text-emerald-400" : "border-zinc-700 text-zinc-500")}>
+              {source === "gemini" ? "Gemini 生成" : "Rule-based 離線診斷"}
+            </span>
+            <DiagnosisBlock icon="line-chart" title="走向事實" text={result.fact} color="#38bdf8" />
+            <DiagnosisBlock icon="droplets" title="水分/發炎/熱量解耦" text={result.water} color="#f59e0b" />
+            <DiagnosisBlock icon="target" title="行動校準指令" text={result.action} color="#10b981" />
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}
+
+function DiagnosisBlock({ icon, title, text, color }) {
+  if (!text) return null;
+  return (
+    <div className="border-l-2 pl-3" style={{ borderColor: color }}>
+      <div className="flex items-center gap-1.5 mb-1"><Icon name={icon} size={12} style={{ color }} /><span className="text-[11px] font-semibold" style={{ color }}>{title}</span></div>
+      <p className="text-[12.5px] leading-relaxed text-zinc-300">{text}</p>
+    </div>
+  );
+}
+
+/* ============================================================
+   Tab Bar
+   ============================================================ */
+function TabBar({ active, onChange }) {
+  const tabs = [
+    { key: "home", label: "去噪圖表", icon: "line-chart" },
+    { key: "food", label: "飲食紀錄", icon: "utensils" },
+    { key: "workout", label: "訓練紀錄", icon: "dumbbell" },
+    { key: "diagnosis", label: "理性診斷", icon: "brain-circuit" },
+  ];
+  return (
+    <div className="fixed bottom-0 left-0 right-0 bg-zinc-950/95 backdrop-blur border-t border-zinc-800 z-50">
+      <div className="max-w-[600px] mx-auto grid grid-cols-4">
+        {tabs.map((t) => (
+          <button key={t.key} onClick={() => onChange(t.key)} className="flex flex-col items-center gap-1 py-2.5">
+            <Icon name={t.icon} size={19} className={active === t.key ? "text-emerald-500" : "text-zinc-600"} />
+            <span className={"text-[10px] " + (active === t.key ? "text-emerald-500 font-medium" : "text-zinc-600")}>{t.label}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/* ============================================================
+   主應用程式
+   ============================================================ */
+function App() {
+  const [tab, setTab] = useState("home");
+
+  const [weightEntries, setWeightEntries] = useState(() => {
+    try { const s = localStorage.getItem(STORAGE.weight); if (s) return JSON.parse(s); } catch (e) {}
+    return generateMockData().weightEntries;
+  });
+  const [foodEntries, setFoodEntries] = useState(() => {
+    try { const s = localStorage.getItem(STORAGE.food); if (s) return JSON.parse(s); } catch (e) {}
+    return generateMockData().foodEntries;
+  });
+  const [workoutEntries, setWorkoutEntries] = useState(() => {
+    try { const s = localStorage.getItem(STORAGE.workout); if (s) return JSON.parse(s); } catch (e) {}
+    return generateMockData().workoutEntries;
+  });
+
+  useEffect(() => { localStorage.setItem(STORAGE.weight, JSON.stringify(weightEntries)); }, [weightEntries]);
+  useEffect(() => { localStorage.setItem(STORAGE.food, JSON.stringify(foodEntries)); }, [foodEntries]);
+  useEffect(() => { localStorage.setItem(STORAGE.workout, JSON.stringify(workoutEntries)); }, [workoutEntries]);
+  useEffect(() => { if (window.lucide) window.lucide.createIcons(); });
+
+  const weightSeries = useMemo(() => withRollingMulti(weightEntries), [weightEntries]);
+  const foodByDay = useMemo(() => aggregateByDay(foodEntries, ["kcal", "protein", "carbs", "fat"]), [foodEntries]);
+  const workoutByDay = useMemo(() => aggregateByDay(workoutEntries, ["volume"]), [workoutEntries]);
+
+  const addFood = useCallback((e) => setFoodEntries((prev) => [...prev, { id: Date.now() + Math.random(), ...e }]), []);
+  const deleteFood = useCallback((id) => setFoodEntries((prev) => prev.filter((e) => e.id !== id)), []);
+  const addWorkout = useCallback((e) => setWorkoutEntries((prev) => [...prev, { id: Date.now() + Math.random(), ...e }]), []);
+  const deleteWorkout = useCallback((id) => setWorkoutEntries((prev) => prev.filter((e) => e.id !== id)), []);
+
+  return (
+    <div className="max-w-[600px] mx-auto px-4 pt-6 pb-24">
+      <header className="mb-5">
+        <div className="flex items-center gap-2 mb-1.5">
+          <div className="w-7 h-7 rounded-lg bg-emerald-600/15 border border-emerald-700/40 flex items-center justify-center">
+            <Icon name="scale" size={15} className="text-emerald-500" />
+          </div>
+          <h1 className="text-[15px] font-bold tracking-tight text-zinc-100">Equilibrium</h1>
+          <span className="text-[10.5px] text-zinc-600 border border-zinc-800 rounded-full px-2 py-0.5">去噪生理學與訓練系統</span>
+        </div>
+        <p className="text-[11.5px] text-zinc-500 leading-relaxed">整合體重、飲食與訓練數據，以事實與均線取代情緒化反饋。</p>
+      </header>
+
+      {tab === "home" && <HomeTab weightSeries={weightSeries} foodByDay={foodByDay} workoutByDay={workoutByDay} />}
+      {tab === "food" && <FoodTab foodEntries={foodEntries} onAdd={addFood} onDelete={deleteFood} />}
+      {tab === "workout" && <WorkoutTab workoutEntries={workoutEntries} workoutByDay={workoutByDay} onAdd={addWorkout} onDelete={deleteWorkout} />}
+      {tab === "diagnosis" && <DiagnosisTab weightSeries={weightSeries} foodByDay={foodByDay} workoutByDay={workoutByDay} />}
+
+      <footer className="text-center text-[10px] text-zinc-700 mt-8">Equilibrium · 資料僅儲存於本機瀏覽器 localStorage · 不上傳任何伺服器</footer>
+      <TabBar active={tab} onChange={setTab} />
+    </div>
+  );
+}
+
+const root = ReactDOM.createRoot(document.getElementById("root"));
+root.render(<App />);
+</script>
+</body>
+</html>
